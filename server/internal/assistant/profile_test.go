@@ -359,11 +359,14 @@ func TestRename(t *testing.T) {
 	}
 }
 
-// The legacy persona_settings list includes assistant and hub settings. The assistant changes its own settings after phone approval and forwards the hub's settings to the hub.
+// The filtered list includes assistant and Hub settings. Setting changes still use their owning handler.
 func TestSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeHub().withMachine()
 	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "fast", Model: "m-fast"}}
+	f.answerApp(AppSettings, assistantwire.SettingsListFiltered, func(json.RawMessage) (any, error) {
+		return assistantwire.SettingsCatalog{Settings: []Setting{{Key: "notifications.low_distraction"}}}, nil
+	})
 	s := newTestService(t, f)
 	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "chosen", Effort: "high"})
@@ -371,9 +374,11 @@ func TestSettingsTool(t *testing.T) {
 		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
 		return r.Content[0].Text
 	}
-	if out := tool(`{}`); !strings.Contains(out, "- assistant.launcher (Persona 的启动器)") || !strings.Contains(out, "- inbox.rules (收件箱分拣规则)") ||
-		strings.Index(out, "assistant.notes") > strings.Index(out, "inbox.rules") {
-		t.Fatalf("list:\n%s", out)
+	if out := tool(`{"action":"list","query":"assistant.launcher"}`); !strings.Contains(out, "- assistant.launcher [assistant]") {
+		t.Fatalf("list assistant setting:\n%s", out)
+	}
+	if out := tool(`{"action":"list","query":"notifications.low_distraction"}`); !strings.Contains(out, "- notifications.low_distraction [notifications]") {
+		t.Fatalf("list Hub setting:\n%s", out)
 	}
 	if out := tool(`{"action":"get","key":"inbox.rules"}`); !strings.HasPrefix(out, "the hub's: ") {
 		t.Fatalf("a hub setting: %s", out)

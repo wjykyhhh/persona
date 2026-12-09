@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -156,17 +157,17 @@ func assertBriefingAbsent(t *testing.T, s *Service) {
 			t.Errorf("POST %s = %d, want %d", tc.path, w.Code, tc.status)
 		}
 	}
-	// An opted-out assistant removes module settings relayed by the legacy hub catalog.
+	// The filtered Hub catalog is available even with a stored Labs opt-out.
 	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
 	f := s.hub.(*fakeHub)
-	f.answerAppBlocking(AppSettings, SettingsList, func(json.RawMessage) (any, error) {
-		return map[string]any{"settings": []Setting{{Key: "assistant.briefing_waits"}, {Key: "inbox.rules"}}}, nil
+	f.answerAppBlocking(AppSettings, assistantwire.SettingsListFiltered, func(json.RawMessage) (any, error) {
+		return map[string]any{"settings": []Setting{{Key: "notifications.low_distraction"}}}, nil
 	})
-	list := callReversibleSettingAction(ctx, s, "list", "", `null`, "conv1")
-	if len(f.appParams(AppSettings, SettingsList)) != 1 {
+	list := s.Tool(ctx, ToolCall{Name: "persona_settings", SessionID: "conv1", Arguments: json.RawMessage(`{"action":"list","category":"notifications"}`)})
+	if len(f.appParams(AppSettings, assistantwire.SettingsListFiltered)) != 1 {
 		t.Fatal("the settings list did not query the hub catalog")
 	}
-	if text := reversibleResultText(list); list.IsError || strings.Contains(text, "assistant.briefing_waits") || !strings.Contains(text, "inbox.rules") {
+	if text := reversibleResultText(list); list.IsError || strings.Contains(text, "assistant.briefing_waits") || !strings.Contains(text, "notifications.low_distraction") {
 		t.Fatalf("settings from both catalogs with briefing absent: %s", text)
 	}
 	requireUnavailableBriefingAction(t, s, "get", `null`)
