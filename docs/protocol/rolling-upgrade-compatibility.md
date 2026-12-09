@@ -70,6 +70,20 @@ checks, and projection parity on its own schedule. Domain endpoints serve both m
 | Projection `credentials_read_only` and `subscription_alert` | Older clients can ignore both optional fields. The existing `edit: settings` value keeps bot controls available for file-managed credentials. With an older assistant, use its reported `edit` and use the returned availability for the catalog status. |
 | Admin extension assistant selector | An absent `X-Persona-Manager` header and `manager` query parameter keep the existing default-assistant behavior. Valid selectors use the existing manager roster and header precedence. The hub rejects an invalid or unknown selected assistant before forwarding. |
 
+### Settings v2 graduation
+
+A GA Manager returns `settings_v2: true` in every assistant profile and successful `PUT` or `PATCH` receipt from
+`/api/v1/assistant`, including `labs_seen` receipts. Older Web, iOS, and HarmonyOS clients can use the same field
+to choose the Settings layout. [#27231](https://github.com/nwverse/persona/issues/27231)
+
+| Operation | Mixed-version behavior |
+| --- | --- |
+| Write `settings_v2: true`, `null`, or omit the field | Explicit `true` still requires the owning Manager and a full role. The Manager ignores the compatibility value and applies any other settings in the patch. A patch with no other settings returns the profile without a save or settings refresh. |
+| Write `settings_v2: false` | The Manager checks type, target, and role as before. An authorized patch with explicit `false` is rejected in full with HTTP 409 and `code: "settings_v2_graduated"` in the standard API error body. |
+| Send `"settings_v2"` in `labs_seen` | Older clients can send it alongside other Labs IDs. The Manager accepts it as an ordinary receipt ID. |
+| Roll back the Manager binary | The old binary reads its original saved Labs preference. A GA Manager keeps the stored false, unset, and true states for rollback. |
+| Prepare a Node | The GA Manager sends `settings_v2: true` explicitly in `assistant.prepare` so older Nodes select the Settings skill. Nodes still accept the field being omitted by a pre-GA Manager. |
+
 ### Single-session existence probes
 
 `session_exists_v1` is additive and does not raise the node protocol floor. A node announcing it answers
