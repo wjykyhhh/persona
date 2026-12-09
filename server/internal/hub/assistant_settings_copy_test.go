@@ -55,12 +55,12 @@ func TestSettingsCopyThroughHub(t *testing.T) {
 	h := newTestHub(t)
 	h.bus.idents = newMemManagerStore()
 	srv := serveTestBusHub(t, h)
-	const source, saved, changed, disabled = "m-source", "m-saved", "m-changed", "m-disabled"
+	const source, saved, changed, legacyOff = "m-source", "m-saved", "m-changed", "m-legacy-off"
 	const offline, older, missing = "m-offline", "m-older", "m-missing"
-	connectSettingsCopyManager(t, h, srv, source, `{"settings_v2":false,"main_tasks_quiet":false,"recent_task_chats":true,"notes":"source notes","default_permission_mode":"plan","machine_id":"source-computer","owner_aliases":["Source alias"]}`)
+	sourceStore := connectSettingsCopyManager(t, h, srv, source, `{"settings_v2":false,"main_tasks_quiet":false,"recent_task_chats":true,"notes":"source notes","default_permission_mode":"plan","machine_id":"source-computer","owner_aliases":["Source alias"]}`)
 	savedStore := connectSettingsCopyManager(t, h, srv, saved, `{"settings_v2":true,"notes":"target notes","default_permission_mode":"default","machine_id":"target-computer","owner_aliases":["Target alias"]}`)
 	changedStore := connectSettingsCopyManager(t, h, srv, changed, `{"settings_v2":true}`)
-	disabledStore := connectSettingsCopyManager(t, h, srv, disabled, `{"settings_v2":true}`)
+	legacyStore := connectSettingsCopyManager(t, h, srv, legacyOff, `{"settings_v2":false}`)
 	busToken(t, h, offline, offline)
 	connectGuardManager(t, h, srv.URL, older, func(string, json.RawMessage) (any, error) { return struct{}{}, nil })
 	const copyPath = "/api/v1/assistant/settings/copy"
@@ -87,19 +87,18 @@ func TestSettingsCopyThroughHub(t *testing.T) {
 		return out
 	}
 	var in assistantwire.SettingsCopyRequest
-	for _, target := range []assistantwire.ManagerID{offline, changed, disabled, older, saved, missing} {
+	for _, target := range []assistantwire.ManagerID{offline, changed, legacyOff, older, saved, missing} {
 		in.Targets = append(in.Targets, assistantwire.SettingsCopySelection{Manager: target})
 	}
-	for _, path := range []string{previewPath, copyPath} {
-		raw := request(http.MethodPost, path, source, in, http.StatusForbidden)
-		var refused struct{ Code string }
-		requireNoError(t, json.Unmarshal(raw, &refused))
-		if refused.Code != assistantwire.CodeSettingsCopyDisabled {
-			t.Fatalf("disabled response = %s", raw)
-		}
-	}
 	request(http.MethodPost, previewPath, older, in, http.StatusNotFound)
-	request(http.MethodPut, "/api/v1/assistant", source, json.RawMessage(`{"settings_v2":true}`), http.StatusOK)
+	raw := request(http.MethodPatch, "/api/v1/assistant", source, json.RawMessage(`{"settings_v2":true}`), http.StatusOK)
+	var receipt struct {
+		SettingsV2 bool `json:"settings_v2"`
+	}
+	requireNoError(t, json.Unmarshal(raw, &receipt))
+	if !receipt.SettingsV2 || sourceStore.profileWrites.Load() != 0 {
+		t.Fatalf("compatibility acknowledgement through the hub: settings_v2=%t, profile writes=%d", receipt.SettingsV2, sourceStore.profileWrites.Load())
+	}
 	request(http.MethodPost, previewPath+"?manager="+saved, source, in, http.StatusBadRequest)
 
 	var preview assistantwire.SettingsCopyResult
@@ -145,14 +144,19 @@ func TestSettingsCopyThroughHub(t *testing.T) {
 		in.Targets[i].Revision = result.Revision
 	}
 	request(http.MethodPut, "/api/v1/assistant", changed, json.RawMessage(`{"main_tasks_quiet":true}`), http.StatusOK)
-	request(http.MethodPut, "/api/v1/assistant", disabled, json.RawMessage(`{"settings_v2":false}`), http.StatusOK)
+	raw = request(http.MethodPut, "/api/v1/assistant", legacyOff, json.RawMessage(`{"settings_v2":false}`), http.StatusConflict)
+	var refused struct{ Code string }
+	requireNoError(t, json.Unmarshal(raw, &refused))
+	if refused.Code != "settings_v2_graduated" || legacyStore.profileWrites.Load() != 0 {
+		t.Fatalf("opt-out refusal through the hub: %s, profile writes=%d", raw, legacyStore.profileWrites.Load())
+	}
 	request(http.MethodPut, "/api/v1/assistant", source, json.RawMessage(`{"main_tasks_quiet":true}`), http.StatusOK)
 	request(http.MethodPost, copyPath, source, in, http.StatusConflict)
 	request(http.MethodPut, "/api/v1/assistant", source, json.RawMessage(`{"main_tasks_quiet":false}`), http.StatusOK)
 	var copied assistantwire.SettingsCopyResult
 	requireNoError(t, json.Unmarshal(request(http.MethodPost, copyPath, source, in, http.StatusOK), &copied))
 	checkTargets(copied, []assistantwire.SettingsCopyStatus{
-		assistantwire.SettingsCopyOffline, assistantwire.SettingsCopyConflict, assistantwire.SettingsCopyDenied,
+		assistantwire.SettingsCopyOffline, assistantwire.SettingsCopyConflict, assistantwire.SettingsCopyOK,
 		assistantwire.SettingsCopyUnknown, assistantwire.SettingsCopyOK, assistantwire.SettingsCopyUnknown,
 	})
 	var persisted struct {
@@ -172,7 +176,13 @@ func TestSettingsCopyThroughHub(t *testing.T) {
 		persisted.DefaultPermissionMode != "default" || persisted.MachineID != "target-computer" || !slices.Equal(persisted.OwnerAliases, []string{"Target alias"}) {
 		t.Fatalf("saved target = %+v", persisted)
 	}
-	for _, store := range []*settingsCopyStore{savedStore, changedStore, disabledStore} {
+	var legacy map[string]json.RawMessage
+	_, err = legacyStore.Setting(t.Context(), "assistant", &legacy)
+	requireNoError(t, err)
+	if string(legacy["settings_v2"]) != "false" || string(legacy["recent_task_chats"]) != "true" {
+		t.Fatalf("copy onto a legacy opt-out: %+v", legacy)
+	}
+	for _, store := range []*settingsCopyStore{savedStore, changedStore, legacyStore} {
 		if writes := store.profileWrites.Load(); writes != 1 {
 			t.Fatalf("target got %d writes, want one copy or one legacy edit", writes)
 		}

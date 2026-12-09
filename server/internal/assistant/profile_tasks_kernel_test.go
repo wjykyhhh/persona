@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -131,25 +132,35 @@ func TestSettingsV2ProfileLifecycle(t *testing.T) {
 					t.Fatal("settings v2 should be enabled without changing the stored profile")
 				}
 
+				s.originSet(ctx, "server", "extension-chat", OriginExtension, "", "example-ext")
+				keys := []string{settingsKey, models.ModelRecordKey("assistant"), originsKey}
 				for _, write := range []struct{ method, zone string }{
 					{http.MethodPut, "UTC"}, {http.MethodPatch, "Asia/Tokyo"},
 				} {
-					before := rawSetting(t, s, settingsKey)
+					before := make(map[string]string, len(keys))
+					for _, key := range keys {
+						before[key] = rawSetting(t, s, key)
+					}
 					seq := hub.lastSnapshot().Seq
 					for _, body := range []string{`{}`, `{"settings_v2":null}`, `{"settings_v2":true}`, `{"settings_v2":true}`} {
 						receipt(write.method, path, body)
 					}
-					w, _ := permissionSettingsRequest(t, s, write.method, path, s.managerIdentity(), "full",
-						`{"settings_v2":false,"timezone":"America/New_York","labs_seen":["terminal"]}`)
-					var conflict struct {
-						Code string `json:"code"`
-						Text string `json:"error"`
+					res, err := serveHTTP(ctx, s, assistantwire.HTTPRequest{
+						Method: write.method, Path: path,
+						Header: map[string][]string{
+							assistantwire.ManagerHeader: {s.managerIdentity()}, "Accept-Language": {"en"}, RoleHeader: {"full"},
+						},
+						Body: []byte(`{"settings_v2":false,"timezone":"America/New_York","labs_seen":["terminal"],"launcher":"claude","main":"extension-chat"}`),
+					}, nil)
+					var conflict map[string]string
+					if err != nil || json.Unmarshal(res.Body, &conflict) != nil || res.Status != http.StatusConflict ||
+						len(conflict) != 2 || conflict["code"] != "settings_v2_graduated" || conflict["error"] != "Settings v2 is now always enabled." {
+						t.Fatalf("%s explicit false: %d %s, err=%v", write.method, res.Status, res.Body, err)
 					}
-					if err := json.Unmarshal(w.Body.Bytes(), &conflict); err != nil || w.Code != http.StatusConflict || conflict.Code != "settings_v2_graduated" || conflict.Text == "" {
-						t.Fatalf("%s explicit false: %d %s, decode error %v", write.method, w.Code, w.Body, err)
-					}
-					if got := rawSetting(t, s, settingsKey); got != before {
-						t.Fatalf("%s compatibility-only or rejected write changed the profile from %s to %s", write.method, before, got)
+					for _, key := range keys {
+						if got := rawSetting(t, s, key); got != before[key] {
+							t.Fatalf("%s compatibility-only or rejected write changed %s from %s to %s", write.method, key, before[key], got)
+						}
 					}
 					if hub.lastSnapshot().Seq != seq {
 						t.Fatalf("%s compatibility-only or rejected write published a profile change", write.method)
@@ -170,32 +181,4 @@ func TestSettingsV2ProfileLifecycle(t *testing.T) {
 	t.Run("postgres", func(t *testing.T) {
 		check(t, func(t *testing.T) Store { return openChannelDB(t, newMigratedDatabase(t, db.ManagerSet)) })
 	})
-}
-
-func TestSettingsV2ProfileWriteRequiresExplicitManagerAndBoolean(t *testing.T) {
-	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
-	manager := s.managerIdentity()
-	for _, tc := range []struct {
-		name, target, role, body string
-		status                   int
-	}{
-		{"string before manager check", "another", "full", `{"settings_v2":"false"}`, http.StatusBadRequest},
-		{"number", manager, "full", `{"settings_v2":1}`, http.StatusBadRequest},
-		{"missing manager true", "", "full", `{"settings_v2":true}`, http.StatusBadRequest},
-		{"missing manager false", "", "full", `{"settings_v2":false}`, http.StatusBadRequest},
-		{"different manager", "another", "full", `{"settings_v2":false}`, http.StatusForbidden},
-		{"read-only role", manager, "read", `{"settings_v2":false}`, http.StatusForbidden},
-	} {
-		for _, method := range []string{http.MethodPut, http.MethodPatch} {
-			t.Run(method+"/"+tc.name, func(t *testing.T) {
-				w, _ := permissionSettingsRequest(t, s, method, "/api/v1/assistant", tc.target, tc.role, tc.body)
-				if w.Code != tc.status {
-					t.Fatalf("%s: %d %s, want %d", method, w.Code, w.Body, tc.status)
-				}
-			})
-		}
-	}
-	if raw := rawSetting(t, s, settingsKey); raw != "" {
-		t.Fatalf("a rejected patch saved settings: %s", raw)
-	}
 }

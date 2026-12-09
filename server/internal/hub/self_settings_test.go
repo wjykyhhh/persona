@@ -34,11 +34,11 @@ func TestSelfSettingsToolOnlyForAssistant(t *testing.T) {
 	if !found || !h.isAssistantTool(context.Background(), "persona_settings") {
 		t.Fatal("assistant lacks self settings")
 	}
-	// The legacy list includes the assistant's own settings and the hub's (settings.list).
-	res := h.asst().Tool(context.Background(), assistantwire.ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{}`)})
+	// The categorized list works even when the original Labs preference was off.
+	res := h.asst().Tool(context.Background(), assistantwire.ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"list","category":"assistant"}`)})
 	out := res.Content[0].Text
 	// The inbox's rules and the mail accounts are the manager's settings (extmgr), not connected here.
-	if res.IsError || !strings.Contains(out, "- assistant.notes (关于我)") || strings.Contains(out, "- mail.accounts") || strings.Contains(out, "- inbox.rules ") {
+	if res.IsError || !strings.Contains(out, "- assistant.notes [assistant] (") || strings.Contains(out, "- mail.accounts") || strings.Contains(out, "- inbox.rules ") {
 		t.Fatalf("list: %q", out)
 	}
 }

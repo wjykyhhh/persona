@@ -94,3 +94,37 @@ func TestMCPDiscoverySettingsInvalidation(t *testing.T) {
 		t.Fatalf("locale refresh: revision changed = %t, language = %q", after.Revision != before.Revision, after.ToolLanguage)
 	}
 }
+
+func TestSettingsV2ProfileWriteRequiresExplicitManagerAndBoolean(t *testing.T) {
+	store := &platformtest.MemStore{}
+	s := assistant.New(assistant.Options{Hub: newBatchTestHub("en", false), Devices: devices.New(devices.Options{}), Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+	const manager = assistantwire.AssistantID
+	for _, tc := range []struct {
+		name, target, role, body string
+		status                   int
+	}{
+		{"string before manager check", "another", "full", `{"settings_v2":"false"}`, http.StatusBadRequest},
+		{"number", manager, "full", `{"settings_v2":1}`, http.StatusBadRequest},
+		{"missing manager true", "", "full", `{"settings_v2":true}`, http.StatusBadRequest},
+		{"missing manager false", "", "full", `{"settings_v2":false}`, http.StatusBadRequest},
+		{"different manager", "another", "full", `{"settings_v2":false}`, http.StatusForbidden},
+		{"read-only role", manager, "read", `{"settings_v2":false}`, http.StatusForbidden},
+	} {
+		for _, method := range []string{http.MethodPut, http.MethodPatch} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				r := httptest.NewRequestWithContext(t.Context(), method, "/api/v1/assistant", strings.NewReader(tc.body))
+				r.Header.Set(assistantwire.ManagerHeader, tc.target)
+				r.Header.Set(assistant.RoleHeader, tc.role)
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				if w.Code != tc.status {
+					t.Fatalf("%s: %d %s, want %d", method, w.Code, w.Body, tc.status)
+				}
+			})
+		}
+	}
+	var raw json.RawMessage
+	if ok, err := store.Setting(t.Context(), "assistant", &raw); err != nil || ok {
+		t.Fatalf("a rejected patch saved settings: %s, found %t, error %v", raw, ok, err)
+	}
+}

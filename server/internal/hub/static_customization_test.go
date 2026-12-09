@@ -21,7 +21,7 @@ func TestStaticCustomizationRelayFollowsSettingsV2(t *testing.T) {
 	// The hub relays to the real extension manager, which reads the profile
 	// from the owning assistant through the same wiring as production.
 	var manager atomic.Pointer[extmgr.Manager]
-	prefs := &settingsStore{vals: map[string][]byte{}}
+	prefs := &settingsStore{vals: map[string][]byte{"assistant": []byte(`{"settings_v2":false}`)}}
 	h, _, srv := relayTestHubServing(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m := manager.Load(); m != nil {
 			m.ServeHTTP(w, r)
@@ -123,16 +123,8 @@ func TestStaticCustomizationRelayFollowsSettingsV2(t *testing.T) {
 		t.Fatalf("surface headers: %v", w.Header())
 	}
 
-	if status, out := call(t, mux, http.MethodPut, "/api/v1/assistant?manager="+assistantwire.AssistantID, token, `{"settings_v2":false}`); status != http.StatusOK || out["settings_v2"] != false {
-		t.Fatalf("disable Settings v2: HTTP %d %v", status, out)
+	if status, out := call(t, mux, http.MethodPut, "/api/v1/assistant?manager="+assistantwire.AssistantID, token, `{"settings_v2":false}`); status != http.StatusConflict || out["code"] != "settings_v2_graduated" {
+		t.Fatalf("refuse Settings v2 opt-out: HTTP %d %v", status, out)
 	}
-	var disabledThemes extwire.ThemeTokensResponse
-	var disabledSurfaces extwire.WebSurfacesResponse
-	get("/api/v1/extensions/-/theme-tokens", http.StatusOK, &disabledThemes)
-	// A URL parameter cannot enable an owning assistant's preference.
-	get("/api/v1/extensions/-/web-surfaces?settings_v2=on", http.StatusOK, &disabledSurfaces)
-	get(payloadPath, http.StatusNotFound, nil)
-	if disabledThemes.Themes == nil || len(disabledThemes.Themes) != 0 || disabledSurfaces.WebSurfaces == nil || len(disabledSurfaces.WebSurfaces) != 0 {
-		t.Fatalf("disabled: themes %+v, surfaces %+v", disabledThemes, disabledSurfaces)
-	}
+	get(payloadPath, http.StatusOK, nil)
 }

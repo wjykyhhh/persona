@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -674,35 +673,6 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	}
 	if v := s.settings(context.Background()); v.RecentTaskChats == nil || !*v.RecentTaskChats {
 		t.Fatal("mixed update did not apply the other setting")
-	}
-}
-
-func TestSettingsV2FalseRejectsBeforeModelAndOriginUpdates(t *testing.T) {
-	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
-	s.originSet(t.Context(), "server", "extension-chat", OriginExtension, "", "example-ext")
-	keys := []string{settingsKey, models.ModelRecordKey("assistant"), originsKey}
-	before := make(map[string]string, len(keys))
-	for _, key := range keys {
-		before[key] = rawSetting(t, s, key)
-	}
-	for _, method := range []string{http.MethodPut, http.MethodPatch} {
-		res, err := serveHTTP(t.Context(), s, assistantwire.HTTPRequest{
-			Method: method, Path: "/api/v1/assistant",
-			Header: map[string][]string{
-				assistantwire.ManagerHeader: {s.managerIdentity()}, "Accept-Language": {"en"}, RoleHeader: {"full"},
-			},
-			Body: []byte(`{"settings_v2":false,"launcher":"claude","main":"extension-chat"}`),
-		}, nil)
-		var body map[string]string
-		if err != nil || json.Unmarshal(res.Body, &body) != nil || res.Status != http.StatusConflict ||
-			len(body) != 2 || body["code"] != "settings_v2_graduated" || body["error"] != "Settings v2 is now always enabled." {
-			t.Fatalf("%s explicit false: %d %s, err=%v", method, res.Status, res.Body, err)
-		}
-		for _, key := range keys {
-			if got := rawSetting(t, s, key); got != before[key] {
-				t.Errorf("%s rejected patch changed %s", method, key)
-			}
-		}
 	}
 }
 
