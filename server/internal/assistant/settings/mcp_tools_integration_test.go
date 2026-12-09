@@ -17,6 +17,9 @@ import (
 func TestMCPDiscoverySettingsInvalidation(t *testing.T) {
 	hub := newBatchTestHub("en", false)
 	store := &platformtest.MemStore{}
+	if err := store.PutSetting(t.Context(), "assistant", json.RawMessage(`{"settings_v2":false}`)); err != nil {
+		t.Fatal(err)
+	}
 	s := assistant.New(assistant.Options{Hub: hub, Devices: devices.New(devices.Options{}), Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
 	list := func(t *testing.T) assistantwire.MCPToolsReply {
 		t.Helper()
@@ -37,26 +40,27 @@ func TestMCPDiscoverySettingsInvalidation(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		patch   string
+		status  int
 		changes bool
 	}{
-		{"unrelated preferences", `{"cache_keepalive_minutes":19,"visual_answers_density":"compact","todos_v2_quiet_hours":"22:00-07:00"}`, false},
-		{"explicit defaults", `{"work_guide":true,"dashboards":false,"settings_v2":true,"tasks_kernel":true,"todos_v2":true}`, false},
-		{"work guide", `{"work_guide":false}`, true},
-		{"dashboards", `{"dashboards":true}`, true},
-		{"same dashboards value", `{"dashboards":true}`, false},
-		{"disable settings v2", `{"settings_v2":false}`, true},
-		{"reenable settings v2", `{"settings_v2":true}`, true},
-		{"disable tasks kernel", `{"tasks_kernel":false}`, true},
-		{"reset tasks kernel", `{"tasks_kernel":null}`, true},
-		{"todos v2", `{"todos_v2":false}`, true},
+		{"unrelated preferences", `{"cache_keepalive_minutes":19,"visual_answers_density":"compact","todos_v2_quiet_hours":"22:00-07:00"}`, http.StatusOK, false},
+		{"explicit defaults", `{"work_guide":true,"dashboards":false,"settings_v2":true,"tasks_kernel":true,"todos_v2":true}`, http.StatusOK, false},
+		{"work guide", `{"work_guide":false}`, http.StatusOK, true},
+		{"dashboards", `{"dashboards":true}`, http.StatusOK, true},
+		{"same dashboards value", `{"dashboards":true}`, http.StatusOK, false},
+		{"reject settings v2 opt-out", `{"settings_v2":false}`, http.StatusConflict, false},
+		{"acknowledge settings v2", `{"settings_v2":true}`, http.StatusOK, false},
+		{"disable tasks kernel", `{"tasks_kernel":false}`, http.StatusOK, true},
+		{"reset tasks kernel", `{"tasks_kernel":null}`, http.StatusOK, true},
+		{"todos v2", `{"todos_v2":false}`, http.StatusOK, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := list(t)
 			r := httptest.NewRequest(http.MethodPut, "/api/v1/assistant?manager=assistant", strings.NewReader(tc.patch)).WithContext(t.Context())
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
-			if w.Code != http.StatusOK {
-				t.Fatalf("save settings: %d %s", w.Code, w.Body)
+			if w.Code != tc.status {
+				t.Fatalf("save settings: %d %s, want %d", w.Code, w.Body, tc.status)
 			}
 			if after := list(t); (after.Revision != before.Revision) != tc.changes {
 				t.Fatalf("discovery revision changed = %t, want %t", after.Revision != before.Revision, tc.changes)

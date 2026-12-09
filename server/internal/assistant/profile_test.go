@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -611,10 +612,11 @@ func (h labsSeenHub) Broadcast(ctx context.Context, b Broadcast) {
 func readLabsSeen(t *testing.T, w *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var view struct {
-		Seen []string `json:"labs_seen"`
+		Seen       []string `json:"labs_seen"`
+		SettingsV2 bool     `json:"settings_v2"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil || view.Seen == nil {
-		t.Fatalf("want a successful view with a labs_seen array, got %d %s", w.Code, w.Body)
+	if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil || view.Seen == nil || !view.SettingsV2 {
+		t.Fatalf("want a successful view with a labs_seen array and settings_v2: true, got %d %s", w.Code, w.Body)
 	}
 	return view.Seen
 }
@@ -640,8 +642,8 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 			t.Fatalf("invalid receipt %s: %d %s", body, w.Code, w.Body)
 		}
 	}
-	want := []string{"terminal", "work_guide"}
-	for _, body := range []string{`{"labs_seen":[" work_guide ","terminal","work_guide"]}`, `{"labs_seen":["terminal"]}`, `{"labs_seen":[]}`} {
+	want := []string{"settings_v2", "terminal", "work_guide"}
+	for _, body := range []string{`{"labs_seen":["settings_v2"," work_guide ","terminal","work_guide"]}`, `{"labs_seen":["terminal"]}`, `{"labs_seen":[]}`} {
 		if got := readLabsSeen(t, e.doAs(roleFull, "PUT", path, body)); !slices.Equal(got, want) {
 			t.Fatalf("PUT %s: %v, want %v", body, got, want)
 		}
@@ -658,8 +660,13 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	if len(h.events) != 0 || len(f.pushed()) != 0 || len(f.lastSnapshot().Interactions) != 0 {
 		t.Fatal("duplicate receipts broadcast or marking seen asked for approval")
 	}
-	want = []string{"terminal", "todos_v2", "work_guide"}
-	if got := readLabsSeen(t, e.do("PUT", path, `{"labs_seen":["todos_v2"],"recent_task_chats":true}`)); !slices.Equal(got, want) {
+	want = []string{"settings_v2", "terminal", "todos_v2", "work_guide"}
+	seq := f.lastSnapshot().Seq
+	w, _ = permissionSettingsRequest(t, s, http.MethodPatch, path, s.managerIdentity(), "full", `{"settings_v2":true,"labs_seen":["settings_v2","todos_v2"]}`)
+	if got := readLabsSeen(t, w); !slices.Equal(got, want) || f.lastSnapshot().Seq != seq {
+		t.Fatalf("receipt with compatibility flag: got %v, want %v without publishing a profile change", got, want)
+	}
+	if got := readLabsSeen(t, e.do("PUT", path, `{"labs_seen":["settings_v2"],"recent_task_chats":true}`)); !slices.Equal(got, want) {
 		t.Fatalf("mixed settings update: %v, want %v", got, want)
 	}
 	if got := readLabsSeen(t, e.do("PUT", path, `{"main_tasks_quiet":false}`)); !slices.Equal(got, want) {
@@ -667,6 +674,35 @@ func TestLabsSeenSettingsRouteAndBroadcast(t *testing.T) {
 	}
 	if v := s.settings(context.Background()); v.RecentTaskChats == nil || !*v.RecentTaskChats {
 		t.Fatal("mixed update did not apply the other setting")
+	}
+}
+
+func TestSettingsV2FalseRejectsBeforeModelAndOriginUpdates(t *testing.T) {
+	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
+	s.originSet(t.Context(), "server", "extension-chat", OriginExtension, "", "example-ext")
+	keys := []string{settingsKey, models.ModelRecordKey("assistant"), originsKey}
+	before := make(map[string]string, len(keys))
+	for _, key := range keys {
+		before[key] = rawSetting(t, s, key)
+	}
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		res, err := serveHTTP(t.Context(), s, assistantwire.HTTPRequest{
+			Method: method, Path: "/api/v1/assistant",
+			Header: map[string][]string{
+				assistantwire.ManagerHeader: {s.managerIdentity()}, "Accept-Language": {"en"}, RoleHeader: {"full"},
+			},
+			Body: []byte(`{"settings_v2":false,"launcher":"claude","main":"extension-chat"}`),
+		}, nil)
+		var body map[string]string
+		if err != nil || json.Unmarshal(res.Body, &body) != nil || res.Status != http.StatusConflict ||
+			len(body) != 2 || body["code"] != "settings_v2_graduated" || body["error"] != "Settings v2 is now always enabled." {
+			t.Fatalf("%s explicit false: %d %s, err=%v", method, res.Status, res.Body, err)
+		}
+		for _, key := range keys {
+			if got := rawSetting(t, s, key); got != before[key] {
+				t.Errorf("%s rejected patch changed %s", method, key)
+			}
+		}
 	}
 }
 

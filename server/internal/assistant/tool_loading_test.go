@@ -97,12 +97,12 @@ func TestToolLoadingMarksAssistantTools(t *testing.T) {
 	none("a guest the node did not name", list("g1", true, false))
 	none("an agent", list("a1", false, false))
 	setSettings(t, s, func(v *Settings) { v.SettingsV2.state = labsOff })
-	if deferred, listed := list("o1", true, false)["persona_settings"]; !listed || deferred {
-		t.Fatal("opting out of Settings v2 should keep persona_settings eager")
+	if deferred, listed := list("o1", true, false)["persona_settings"]; !listed || !deferred {
+		t.Fatal("a stored Settings v2 opt-out should keep persona_settings deferred")
 	}
 	setSettings(t, s, func(v *Settings) {
 		on := true
-		v.SettingsV2.state, v.LoadAllTools = labsUnset, &on
+		v.LoadAllTools = &on
 	})
 	none("load_all_tools on", list("o1", true, false))
 }

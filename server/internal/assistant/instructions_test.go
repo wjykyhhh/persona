@@ -146,7 +146,8 @@ func newSkillsNode(f *fakeHub, digest string) *skillsNode {
 	return n
 }
 
-// A plugin upgrade or Labs toggle refreshes skills in both directories even if their instructions stay the same.
+// A plugin upgrade refreshes skills in both directories even if their instructions stay the same.
+// The Node keeps receiving Settings v2 even when the stored Labs preference is off.
 func TestRefreshInstructionsSkillChanged(t *testing.T) {
 	f := healthHub()
 	f.devices[0].Online = true
@@ -154,18 +155,16 @@ func TestRefreshInstructionsSkillChanged(t *testing.T) {
 	s := newTestService(t, f)
 	mainDir, healthDir := s.assistantRel(), s.healthRel()
 	for _, step := range []struct {
-		digest, flag string
-		preference   uint8
-		files        bool
+		digest     string
+		preference uint8
 	}{
-		{"v1", "true", labsUnset, true}, {"v2", "true", labsUnset, true},
-		{"v2", "", labsOff, false}, {"v2", "true", labsOn, false},
+		{"v1", labsUnset}, {"v2", labsOff}, {"v3", labsOn},
 	} {
 		setSettings(t, s, func(v *Settings) { v.MachineID, v.SettingsV2.state = "server", step.preference })
 		n.digest, n.prepares = step.digest, nil
 		s.refreshInstructions(t.Context())
 		s.refreshInstructions(t.Context())
-		if want := []skillsPrepared{{mainDir, step.flag, step.files}, {healthDir, step.flag, false}}; !slices.Equal(n.prepares, want) || n.has != step.digest {
+		if want := []skillsPrepared{{mainDir, "true", true}, {healthDir, "true", false}}; !slices.Equal(n.prepares, want) || n.has != step.digest {
 			t.Fatalf("refresh with %+v: prepares %v (want %v), node has %q", step, n.prepares, want, n.has)
 		}
 	}

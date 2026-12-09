@@ -230,8 +230,7 @@ type Settings struct {
 	ConversationTopicsAuto *bool `json:"conversation_topics_auto,omitempty"`
 	// TasksKernel enables the Task Kernel (#19908). Unset defaults to on. Explicit false opts out.
 	TasksKernel labsPreference `json:"tasks_kernel,omitzero"`
-	// SettingsV2 enables the new Settings layout (#23334). An unset preference defaults to on.
-	// An explicit false opts out.
+	// SettingsV2 stores the original Labs preference for a pre-GA binary after rollback.
 	SettingsV2 labsPreference `json:"settings_v2,omitzero"`
 	// TodosV2 enables the unified New To-dos & Tasks experience (#14538, #14584). An unset preference defaults to on.
 	// An explicit false opts out.
@@ -608,7 +607,7 @@ func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settin
 	mcpSettings := func(v Settings) settings.MCPToolSettings {
 		v = s.effective(ctx, v)
 		return settings.NewMCPToolSettings(v.ToolFolding, v.LoadAllTools, v.WorkGuide, v.Dashboards, v.TodosV2, v.OwnerReplyApproval,
-			v.tasksKernelOn(), v.settingsV2On(), v.WaitUntil != nil && *v.WaitUntil, v.MachineID, v.Main, v.mainRouteMachine(),
+			v.tasksKernelOn(), settingsV2CompatibilityValue, v.WaitUntil != nil && *v.WaitUntil, v.MachineID, v.Main, v.mainRouteMachine(),
 			v.BackgroundSupervisor, cmp.Or(v.BackgroundSupervisorMachineID, v.MachineID), v.Leaders)
 	}
 	before := mcpSettings(v)
@@ -682,7 +681,6 @@ func (s *Service) memoryExtensionStandingBytes(ctx context.Context) int {
 func (v Settings) workGuideOn() bool   { return v.WorkGuide == nil || *v.WorkGuide }
 func (v Settings) todosV2On() bool     { return v.TodosV2 == nil || *v.TodosV2 }
 func (v Settings) tasksKernelOn() bool { return v.TasksKernel.state != labsOff }
-func (v Settings) settingsV2On() bool  { return v.SettingsV2.state != labsOff }
 
 func (v Settings) hasTaskWorkspaceSettings() bool {
 	return len(v.Leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
@@ -695,11 +693,12 @@ func (v Settings) promptContextDedupOn() bool {
 	return v.PromptContextDedup != nil && *v.PromptContextDedup
 }
 
-// SettingsV2Enabled reports the assistant's effective Labs preference.
-func (s *Service) SettingsV2Enabled(ctx context.Context) bool {
-	v, _ := s.settingsLastGood(ctx)
-	return v.settingsV2On()
-}
+// Older clients and Nodes still use this value to select Settings v2.
+const settingsV2CompatibilityValue = true
+
+// SettingsV2Enabled reports that Settings v2 is standard for every assistant.
+func (s *Service) SettingsV2Enabled(context.Context) bool { return settingsV2CompatibilityValue }
+
 func (v Settings) restartAutoResumeOn() bool {
 	return v.RestartAutoResume != nil && *v.RestartAutoResume
 }
@@ -1499,7 +1498,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
 		ConversationTopicsAuto:          settings.BoolOn(v.ConversationTopicsAuto),
 		TasksKernel:                     v.tasksKernelOn(),
-		SettingsV2:                      v.settingsV2On(),
+		SettingsV2:                      settingsV2CompatibilityValue,
 		TodosV2:                         v.todosV2On(),
 		TodosV2AutoSeen:                 v.todosV2AutoSeenMode(),
 		TodosV2PendingReviewSLAHours:    v.todosV2PendingReviewSLAHours(),

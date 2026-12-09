@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestTasksKernelSettingsLifecycle(t *testing.T) {
@@ -96,104 +97,105 @@ func TestTasksKernelSettingsValidation(t *testing.T) {
 }
 
 func TestSettingsV2ProfileLifecycle(t *testing.T) {
-	ctx := t.Context()
-	store := &memStore{}
-	if err := store.PutSetting(ctx, settingsKey, json.RawMessage(`{"main_tasks_quiet":false,"work_guide":false,"labs_seen":["terminal"]}`)); err != nil {
-		t.Fatal(err)
-	}
-	hub := newFakeHub().withMachine()
-	s := newServiceOn(t, hub, store)
-	var legacy map[string]json.RawMessage
-	check := func(s *Service, method, body, want string) {
-		t.Helper()
-		w, _ := permissionSettingsRequest(t, s, method, "/api/v1/assistant", s.managerIdentity(), "full", body)
-		var view map[string]json.RawMessage
-		if err := json.Unmarshal(w.Body.Bytes(), &view); w.Code != http.StatusOK || err != nil {
-			t.Fatalf("%s %s: %d %s", method, body, w.Code, w.Body)
-		}
-		if got := string(view["settings_v2"]); got != want {
-			t.Fatalf("%s %s: settings_v2 = %q, want %q", method, body, got, want)
-		}
-		if got := s.SettingsV2Enabled(ctx); got != (want == "true") {
-			t.Fatalf("%s %s: effective settings_v2 = %t", method, body, got)
-		}
-		delete(view, "settings_v2")
-		if legacy == nil {
-			legacy = view
-			return
-		}
-		if len(view) != len(legacy) {
-			t.Fatalf("%s %s: legacy field count = %d, want %d", method, body, len(view), len(legacy))
-		}
-		for k, raw := range legacy {
-			if got := string(view[k]); got != string(raw) {
-				t.Errorf("%s %s: legacy field %s = %s, want %s", method, body, k, got, raw)
-			}
-		}
-	}
-	checkStored := func(want string) {
-		t.Helper()
-		var saved map[string]json.RawMessage
-		ok, err := store.Setting(ctx, settingsKey, &saved)
-		if !ok || err != nil || string(saved["settings_v2"]) != want {
-			t.Fatalf("saved settings_v2 = %s, want %q (found %t, error %v)", saved["settings_v2"], want, ok, err)
-		}
-	}
+	check := func(t *testing.T, newStore func(*testing.T) Store) {
+		for _, tc := range []struct{ name, initial, stored string }{
+			{"off", `{"timezone":"Europe/Paris","settings_v2":false}`, "false"},
+			{"unset", `{"timezone":"Europe/Paris"}`, ""},
+			{"on", `{"timezone":"Europe/Paris","settings_v2":true}`, "true"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const path = "/api/v1/assistant"
+				ctx := t.Context()
+				store := newStore(t)
+				if err := store.PutSetting(ctx, settingsKey, json.RawMessage(tc.initial)); err != nil {
+					t.Fatal(err)
+				}
+				var initial json.RawMessage
+				if ok, err := store.Setting(ctx, settingsKey, &initial); err != nil || !ok {
+					t.Fatalf("read seed settings: found %t, error %v", ok, err)
+				}
 
-	check(s, http.MethodGet, "", "true")
-	checkStored("")
-	check(s, http.MethodPut, `{"settings_v2":false}`, "false")
-	checkStored("false")
+				hub := newFakeHub().withMachine()
+				s := newServiceOn(t, hub, store)
+				receipt := func(method, url, body string) assistantView {
+					t.Helper()
+					w, view := permissionSettingsRequest(t, s, method, url, s.managerIdentity(), "full", body)
+					if w.Code != http.StatusOK || !view.SettingsV2 {
+						t.Fatalf("%s %s %s: want 200 and settings_v2: true, got %d %s", method, url, body, w.Code, w.Body)
+					}
+					return view
+				}
+				receipt(http.MethodGet, path, "")
+				receipt(http.MethodGet, path+"?archived=true", "")
+				if !s.SettingsV2Enabled(ctx) || rawSetting(t, s, settingsKey) != string(initial) {
+					t.Fatal("settings v2 should be enabled without changing the stored profile")
+				}
 
-	reloaded := newServiceOn(t, hub, store)
-	check(reloaded, http.MethodGet, "", "false")
-	check(reloaded, http.MethodPut, `{}`, "false")
-	check(reloaded, http.MethodPut, `{"settings_v2":null}`, "false")
-	checkStored("false")
+				for _, write := range []struct{ method, zone string }{
+					{http.MethodPut, "UTC"}, {http.MethodPatch, "Asia/Tokyo"},
+				} {
+					before := rawSetting(t, s, settingsKey)
+					seq := hub.lastSnapshot().Seq
+					for _, body := range []string{`{}`, `{"settings_v2":null}`, `{"settings_v2":true}`, `{"settings_v2":true}`} {
+						receipt(write.method, path, body)
+					}
+					w, _ := permissionSettingsRequest(t, s, write.method, path, s.managerIdentity(), "full",
+						`{"settings_v2":false,"timezone":"America/New_York","labs_seen":["terminal"]}`)
+					var conflict struct {
+						Code string `json:"code"`
+						Text string `json:"error"`
+					}
+					if err := json.Unmarshal(w.Body.Bytes(), &conflict); err != nil || w.Code != http.StatusConflict || conflict.Code != "settings_v2_graduated" || conflict.Text == "" {
+						t.Fatalf("%s explicit false: %d %s, decode error %v", write.method, w.Code, w.Body, err)
+					}
+					if got := rawSetting(t, s, settingsKey); got != before {
+						t.Fatalf("%s compatibility-only or rejected write changed the profile from %s to %s", write.method, before, got)
+					}
+					if hub.lastSnapshot().Seq != seq {
+						t.Fatalf("%s compatibility-only or rejected write published a profile change", write.method)
+					}
 
-	cursor, changed := reloaded.mcpChanges.Snapshot()
-	hub.mu.Lock()
-	eventsBefore := len(hub.events)
-	hub.mu.Unlock()
-	check(reloaded, http.MethodPut, `{"settings_v2":true}`, "true")
-	select {
-	case <-changed:
-	default:
-		t.Fatal("enabling settings_v2 did not wake tool discovery")
+					view := receipt(write.method, path, `{"settings_v2":true,"timezone":`+strconv.Quote(write.zone)+`}`)
+					var saved map[string]json.RawMessage
+					if ok, err := store.Setting(ctx, settingsKey, &saved); err != nil || !ok ||
+						string(saved["settings_v2"]) != tc.stored || string(saved["timezone"]) != strconv.Quote(write.zone) || view.Timezone != write.zone {
+						t.Fatalf("%s mixed write: stored %s, view timezone %q, found %t, error %v",
+							write.method, rawSetting(t, s, settingsKey), view.Timezone, ok, err)
+					}
+				}
+			})
+		}
 	}
-	if next, _ := reloaded.mcpChanges.Snapshot(); next == cursor {
-		t.Fatal("enabling settings_v2 kept the old discovery cursor")
-	}
-	checkStored("true")
-	hub.mu.Lock()
-	broadcast := slices.Contains(hub.events[eventsBefore:], string(assistantwire.SettingsChangedEventType))
-	hub.mu.Unlock()
-	if !broadcast {
-		t.Fatal("enabling settings_v2 did not broadcast a settings change")
-	}
-	check(newServiceOn(t, hub, store), http.MethodGet, "", "true")
+	t.Run("memory", func(t *testing.T) { check(t, func(*testing.T) Store { return &memStore{} }) })
+	t.Run("postgres", func(t *testing.T) {
+		check(t, func(t *testing.T) Store { return openChannelDB(t, newMigratedDatabase(t, db.ManagerSet)) })
+	})
 }
 
 func TestSettingsV2ProfileWriteRequiresExplicitManagerAndBoolean(t *testing.T) {
 	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
+	manager := s.managerIdentity()
 	for _, tc := range []struct {
 		name, target, role, body string
 		status                   int
 	}{
-		{"string", s.managerIdentity(), "full", `{"settings_v2":"true"}`, http.StatusBadRequest},
-		{"number", s.managerIdentity(), "full", `{"settings_v2":1}`, http.StatusBadRequest},
-		{"missing manager", "", "full", `{"settings_v2":true}`, http.StatusBadRequest},
-		{"different manager", "another", "full", `{"settings_v2":true}`, http.StatusForbidden},
-		{"read-only role", s.managerIdentity(), "read", `{"settings_v2":true}`, http.StatusForbidden},
+		{"string before manager check", "another", "full", `{"settings_v2":"false"}`, http.StatusBadRequest},
+		{"number", manager, "full", `{"settings_v2":1}`, http.StatusBadRequest},
+		{"missing manager true", "", "full", `{"settings_v2":true}`, http.StatusBadRequest},
+		{"missing manager false", "", "full", `{"settings_v2":false}`, http.StatusBadRequest},
+		{"different manager", "another", "full", `{"settings_v2":false}`, http.StatusForbidden},
+		{"read-only role", manager, "read", `{"settings_v2":false}`, http.StatusForbidden},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w, _ := permissionSettingsRequest(t, s, http.MethodPut, "/api/v1/assistant", tc.target, tc.role, tc.body)
-			if w.Code != tc.status {
-				t.Fatalf("PUT: %d %s, want %d", w.Code, w.Body, tc.status)
-			}
-		})
+		for _, method := range []string{http.MethodPut, http.MethodPatch} {
+			t.Run(method+"/"+tc.name, func(t *testing.T) {
+				w, _ := permissionSettingsRequest(t, s, method, "/api/v1/assistant", tc.target, tc.role, tc.body)
+				if w.Code != tc.status {
+					t.Fatalf("%s: %d %s, want %d", method, w.Code, w.Body, tc.status)
+				}
+			})
+		}
 	}
-	if saved, ok := s.savedSettings(t.Context()); !ok || saved.SettingsV2.isSet() {
-		t.Fatal("a rejected patch changed the preference")
+	if raw := rawSetting(t, s, settingsKey); raw != "" {
+		t.Fatalf("a rejected patch saved settings: %s", raw)
 	}
 }
