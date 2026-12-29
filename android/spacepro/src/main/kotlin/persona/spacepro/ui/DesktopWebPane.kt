@@ -115,6 +115,15 @@ private fun rememberMacShellStrings(selectedLanguageTag: String): MacShellString
             capsuleSetup = "设置",
             capsuleExit = "退出",
             capsuleNative = "原生视图",
+            capsuleHighlight = {
+                "亮法：" + when (it) {
+                    GazeHighlightStyle.Outline -> "描边"
+                    GazeHighlightStyle.Tinted -> "淡底"
+                    GazeHighlightStyle.Clear -> "透明"
+                    GazeHighlightStyle.Framed -> "常显"
+                    GazeHighlightStyle.Off -> "关"
+                }
+            },
         )
     } else {
         MacShellStrings(
@@ -141,6 +150,15 @@ private fun rememberMacShellStrings(selectedLanguageTag: String): MacShellString
             capsuleSetup = "Setup",
             capsuleExit = "Exit",
             capsuleNative = "Native",
+            capsuleHighlight = {
+                "Highlight: " + when (it) {
+                    GazeHighlightStyle.Outline -> "outline"
+                    GazeHighlightStyle.Tinted -> "tinted"
+                    GazeHighlightStyle.Clear -> "clear"
+                    GazeHighlightStyle.Framed -> "always on"
+                    GazeHighlightStyle.Off -> "off"
+                }
+            },
         )
     }
 }
@@ -169,6 +187,7 @@ private data class MacShellStrings(
     val capsuleSetup: String,
     val capsuleExit: String,
     val capsuleNative: String,
+    val capsuleHighlight: (GazeHighlightStyle) -> String,
 )
 
 @Composable
@@ -179,6 +198,8 @@ fun DesktopWebPane(
 ) {
     val context = LocalContext.current
     var agentSession by remember(state.workspaceMode is WorkspaceMode.Live) { mutableStateOf<SessionKey?>(null) }
+    var highlightStyle by remember { mutableStateOf(GazeHighlightStyle.Outline) }
+    var hotspots by remember(state.workspaceMode is WorkspaceMode.Live) { mutableStateOf(WebHotspots.None) }
 
     Box(
         modifier = modifier
@@ -197,6 +218,8 @@ fun DesktopWebPane(
                 controller = controller,
                 state = state,
                 onAgentSession = { agentSession = it },
+                wantsHotspots = { highlightStyle != GazeHighlightStyle.Off },
+                onHotspots = { hotspots = it },
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -204,8 +227,14 @@ fun DesktopWebPane(
                 controller = controller,
                 state = state,
                 onAgentSession = { agentSession = it },
+                wantsHotspots = { highlightStyle != GazeHighlightStyle.Off },
+                onHotspots = { hotspots = it },
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        if (state.workspaceMode != WorkspaceMode.Unpaired && !state.settingsOpen) {
+            WebGazeHighlights(hotspots = hotspots, style = highlightStyle)
         }
 
         if (state.workspaceMode != WorkspaceMode.Unpaired) {
@@ -214,6 +243,8 @@ fun DesktopWebPane(
                 onVoice = { PicoOsHooks.openVoiceOrbWindow(context) },
                 onPopOutAgent = agentSession?.let { open -> { popOutAgent(controller, context, open) } },
                 onSetup = controller::openManualPairingSettings,
+                highlightStyle = highlightStyle,
+                onNextHighlight = { highlightStyle = highlightStyle.next() },
                 onExitDemo = controller::exitDemo.takeIf { state.workspaceMode == WorkspaceMode.Demo },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -239,6 +270,8 @@ internal fun DesktopSpatialCapsule(
     onSetup: () -> Unit,
     onExitDemo: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    highlightStyle: GazeHighlightStyle = GazeHighlightStyle.Off,
+    onNextHighlight: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val strings = rememberMacShellStrings(languageTag)
@@ -256,6 +289,9 @@ internal fun DesktopSpatialCapsule(
             MacCapsuleAction(label = stringResource(R.string.spacepro_popout_window), onClick = onPopOutAgent)
         }
         MacCapsuleAction(label = strings.capsuleSetup, onClick = onSetup)
+        if (onNextHighlight != null) {
+            MacCapsuleAction(label = strings.capsuleHighlight(highlightStyle), onClick = onNextHighlight)
+        }
         if (onExitDemo != null) {
             MacCapsuleAction(label = strings.capsuleExit, onClick = onExitDemo)
         }
@@ -294,6 +330,8 @@ private fun DemoWebView(
     controller: SpatialAppController,
     state: SpatialUiState,
     onAgentSession: (SessionKey?) -> Unit,
+    wantsHotspots: () -> Boolean,
+    onHotspots: (WebHotspots) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -307,6 +345,8 @@ private fun DemoWebView(
     val currentPageUrlState = rememberUpdatedState(pageUrl.value)
     val currentHubUrl by rememberUpdatedState(DemoWebAssetServer.DEMO_ORIGIN)
     val currentController by rememberUpdatedState(controller)
+    val reportHotspots by rememberUpdatedState(wantsHotspots)
+    val currentOnHotspots by rememberUpdatedState(onHotspots)
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     val routeEpoch = state.webShellRouteEpoch
 
@@ -342,6 +382,8 @@ private fun DemoWebView(
                 }
                 override fun exitDemo() = currentController.exitDemo()
                 override fun switchToNativeSpatialUi() = currentController.switchToNativeSpatialUi()
+                override fun wantsHotspots() = reportHotspots()
+                override fun showHotspots(report: String) = currentOnHotspots(WebHotspots.parse(report))
             },
             demoStateStore = SharedPreferencesDemoStateStore(context.applicationContext),
         )
@@ -412,6 +454,8 @@ private fun HubDesktopWebView(
     controller: SpatialAppController,
     state: SpatialUiState,
     onAgentSession: (SessionKey?) -> Unit,
+    wantsHotspots: () -> Boolean,
+    onHotspots: (WebHotspots) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -445,6 +489,8 @@ private fun HubDesktopWebView(
     ) { webViewHubUrl, effectivePin ->
         val currentHubUrl by rememberUpdatedState(webViewHubUrl)
         val currentController by rememberUpdatedState(controller)
+        val reportHotspots by rememberUpdatedState(wantsHotspots)
+        val currentOnHotspots by rememberUpdatedState(onHotspots)
         val initialTargetUrl = remember(initialRawTargetUrl, webViewHubUrl) {
             SpatialAppController.buildDesktopShellWebUrl(
                 access.copy(hubUrl = webViewHubUrl),
@@ -507,6 +553,8 @@ private fun HubDesktopWebView(
                     }
                     override fun exitDemo() = currentController.exitDemo()
                     override fun switchToNativeSpatialUi() = currentController.switchToNativeSpatialUi()
+                override fun wantsHotspots() = reportHotspots()
+                override fun showHotspots(report: String) = currentOnHotspots(WebHotspots.parse(report))
                 },
             )
         }
@@ -875,6 +923,56 @@ private fun injectNavigationShim(view: WebView) {
           };
           window.addEventListener('pointermove', hoverMark, { capture: true, passive: true });
           window.addEventListener('pointerdown', hoverMark, { capture: true, passive: true });
+          // Tells the headset where the sidebar's controls are, so the system can light up the one looked at
+          // (WebGazeHighlight.kt). Asked for on a timer: rows come, go and move without any event of their own.
+          var bridge = window.personaSpacePro;
+          if (bridge && bridge.wantsHotspots) {
+            var SIDEBAR = '[data-sidebar-root], [data-sidebar-rail]';
+            var CONTROLS = 'button, a[href], summary, [role="button"], [role="menuitem"], [role="option"], [role="tab"]';
+            var reported = '', scrolledAt = 0;
+            var report = function (value) { if (value !== reported) { reported = value; bridge.showHotspots(value); } };
+            var spot = function (el) {
+              if (el.disabled || el.getAttribute('aria-disabled') === 'true') return null;
+              if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null;
+              var box = el.getBoundingClientRect();
+              var left = Math.max(box.left, 0), top = Math.max(box.top, 0);
+              var right = Math.min(box.right, innerWidth), bottom = Math.min(box.bottom, innerHeight);
+              var list = el.closest('[data-sidebar-scroller]');
+              if (list) {
+                var clip = list.getBoundingClientRect();
+                left = Math.max(left, clip.left); top = Math.max(top, clip.top);
+                right = Math.min(right, clip.right); bottom = Math.min(bottom, clip.bottom);
+              }
+              if (right - left < 12 || bottom - top < 12) return null;
+              // Under a dialog, menu or sticky heading: what is on top there is not this control.
+              var seen = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+              if (!seen || !(el.contains(seen))) return null;
+              var radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 8, (bottom - top) / 2, (right - left) / 2);
+              return [left, top, right - left, bottom - top, radius].map(function (n) { return Math.round(n * 10) / 10; });
+            };
+            var measure = function () {
+              var wanted = bridge.wantsHotspots();
+              document.documentElement.toggleAttribute('data-spacepro-hotspots', wanted);
+              if (!wanted || document.hidden || Date.now() - scrolledAt < 150) return report('');
+              var spots = [];
+              document.querySelectorAll(SIDEBAR).forEach(function (side) {
+                side.querySelectorAll(CONTROLS).forEach(function (el) { var s = spot(el); if (s) spots.push(s); });
+              });
+              // A small control inside a row goes last, on top of the row.
+              spots.sort(function (a, b) { return b[2] * b[3] - a[2] * a[3]; });
+              report([innerWidth].concat(spots.slice(0, 200).map(function (s) { return s.join(','); })).join(';'));
+            };
+            // Boxes cannot keep up with a moving list, so they go while it moves.
+            window.addEventListener('scroll', function (event) {
+              var at = event.target;
+              if (at !== document && !(at.closest && at.closest(SIDEBAR))) return;
+              scrolledAt = Date.now(); report('');
+            }, { capture: true, passive: true });
+            window.addEventListener('pagehide', function () { report(''); });
+            window.addEventListener('resize', measure);
+            setInterval(measure, 250);
+            measure();
+          }
           window.__personaSpaceProNavigate = function (route) {
             var target = String(route || '/');
             if (!target.startsWith('/') || target.startsWith('//')) return;

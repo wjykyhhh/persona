@@ -39,6 +39,10 @@ class SpaceProJsBridge(
         fun openRemoteScreen(machineId: String)
         fun exitDemo()
         fun switchToNativeSpatialUi()
+
+        /** Whether the page should report its hotspots now. Called on WebView's binder thread. */
+        fun wantsHotspots(): Boolean = false
+        fun showHotspots(report: String) = Unit
     }
 
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
@@ -75,6 +79,17 @@ class SpaceProJsBridge(
 
     @JavascriptInterface
     fun switchToNativeSpatialUi() = guarded { actions.switchToNativeSpatialUi() }
+
+    @JavascriptInterface
+    fun wantsHotspots(): Boolean =
+        isAllowedPageUrl(currentPageUrl(), allowedHubUrl(), mode) && actions.wantsHotspots()
+
+    /** Where the page's sidebar controls are, for [WebHotspots.parse]. */
+    @JavascriptInterface
+    fun showHotspots(report: String?) {
+        val value = report?.takeIf { it.length <= MAX_HOTSPOT_REPORT_CHARS } ?: return
+        guarded { actions.showHotspots(value) }
+    }
 
     @JavascriptInterface
     fun readDemoState(): String {
@@ -130,6 +145,7 @@ class SpaceProJsBridge(
     companion object {
         const val DEMO_ORIGIN = "https://demo.persona.local"
         private const val MAX_DEMO_STATE_BYTES = 2 * 1024 * 1024
+        private const val MAX_HOTSPOT_REPORT_CHARS = 16 * 1024
 
         fun isAllowedPageUrl(url: String?, allowedHubUrl: String?): Boolean {
             if (allowedHubUrl.isNullOrBlank()) return false

@@ -90,6 +90,14 @@ html[data-spacepro-webview="1"][data-spacepro-hover] button:not(:disabled):has(>
   scale: 1.1;
 }
 
+/* Where the system lights a control up itself (WebGazeHighlight.kt), a ray would otherwise draw a second outline. */
+html[data-spacepro-webview="1"][data-spacepro-hotspots]
+  :is([data-sidebar-root], [data-sidebar-rail])
+  :is(button, a[href], summary, [role="button"], [role="menuitem"], [role="option"], [role="tab"]):hover:not(:active) {
+  outline: none;
+  scale: none;
+}
+
 /* A pinch, a poke or a click shows on the control at once. */
 html[data-spacepro-webview="1"]
   :is(button, a[href], summary, [role="button"], [role="menuitem"], [role="option"], [role="tab"]):not(:disabled, [aria-disabled="true"]):active {
