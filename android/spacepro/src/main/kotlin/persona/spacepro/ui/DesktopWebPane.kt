@@ -2,7 +2,9 @@ package persona.spacepro.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.Uri
 import android.view.ViewGroup
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -52,12 +54,14 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
+import persona.core.contracts.SessionKey
 import persona.spacepro.R
 import persona.spacepro.hooks.PicoOsHooks
 import persona.spacepro.i18n.SpatialLocale
 import persona.spacepro.pairing.QrPairingScanActivity
 import persona.spacepro.remote.DemoWebAssetServer
 import persona.spacepro.remote.HubScreenPage
+import persona.spacepro.remote.WebFilePickerActivity
 import persona.spacepro.state.DemoWindowTargets
 import persona.spacepro.state.SpatialAppController
 import persona.spacepro.state.SpatialUiState
@@ -108,7 +112,6 @@ private fun rememberMacShellStrings(selectedLanguageTag: String): MacShellString
             setupTitle = "连接设置",
             close = "关闭",
             capsuleVoice = "语音",
-            capsuleScan = "扫码",
             capsuleSetup = "设置",
             capsuleExit = "退出",
             capsuleNative = "原生视图",
@@ -135,7 +138,6 @@ private fun rememberMacShellStrings(selectedLanguageTag: String): MacShellString
             setupTitle = "Connection setup",
             close = "Close",
             capsuleVoice = "Voice",
-            capsuleScan = "Scan",
             capsuleSetup = "Setup",
             capsuleExit = "Exit",
             capsuleNative = "Native",
@@ -164,7 +166,6 @@ private data class MacShellStrings(
     val setupTitle: String,
     val close: String,
     val capsuleVoice: String,
-    val capsuleScan: String,
     val capsuleSetup: String,
     val capsuleExit: String,
     val capsuleNative: String,
@@ -177,6 +178,7 @@ fun DesktopWebPane(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    var agentSession by remember(state.workspaceMode is WorkspaceMode.Live) { mutableStateOf<SessionKey?>(null) }
 
     Box(
         modifier = modifier
@@ -194,20 +196,25 @@ fun DesktopWebPane(
             WorkspaceMode.Demo -> DemoWebView(
                 controller = controller,
                 state = state,
+                onAgentSession = { agentSession = it },
                 modifier = Modifier.fillMaxSize(),
             )
 
             is WorkspaceMode.Live -> HubDesktopWebView(
                 controller = controller,
                 state = state,
+                onAgentSession = { agentSession = it },
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
         if (state.workspaceMode != WorkspaceMode.Unpaired) {
             DesktopSpatialCapsule(
-                controller = controller,
-                state = state,
+                languageTag = state.selectedLanguageTag,
+                onVoice = { PicoOsHooks.openVoiceOrbWindow(context) },
+                onPopOutAgent = agentSession?.let { open -> { popOutAgent(controller, context, open) } },
+                onSetup = controller::openManualPairingSettings,
+                onExitDemo = controller::exitDemo.takeIf { state.workspaceMode == WorkspaceMode.Demo },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(start = 16.dp, bottom = 16.dp),
@@ -220,47 +227,49 @@ fun DesktopWebPane(
     }
 }
 
+/**
+ * What only the headset has, beside the unchanged desktop page: voice, the open Agent in a window of its own, and
+ * connection setup, which also holds QR pairing and the native view.
+ */
 @Composable
-private fun DesktopSpatialCapsule(
-    controller: SpatialAppController,
-    state: SpatialUiState,
+internal fun DesktopSpatialCapsule(
+    languageTag: String,
+    onVoice: () -> Unit,
+    onPopOutAgent: (() -> Unit)?,
+    onSetup: () -> Unit,
+    onExitDemo: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val palette = LocalSpatialPalette.current
-    val strings = rememberMacShellStrings(state.selectedLanguageTag)
+    val strings = rememberMacShellStrings(languageTag)
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
             .background(palette.floatingGlass)
             .border(1.dp, palette.rimLight, RoundedCornerShape(SpatialTokens.PillRadius))
-            .padding(horizontal = SpatialTokens.GapMin, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        MacCapsuleAction(
-            label = strings.capsuleVoice,
-            onClick = { PicoOsHooks.openVoiceOrbWindow(context) },
-        )
-        MacCapsuleAction(
-            label = strings.capsuleScan,
-            onClick = { QrPairingScanActivity.launch(context) },
-        )
-        MacCapsuleAction(
-            label = strings.capsuleSetup,
-            onClick = controller::openManualPairingSettings,
-        )
-        if (state.workspaceMode == WorkspaceMode.Demo) {
-            MacCapsuleAction(
-                label = strings.capsuleExit,
-                onClick = controller::exitDemo,
-            )
+        MacCapsuleAction(label = strings.capsuleVoice, onClick = onVoice)
+        if (onPopOutAgent != null) {
+            MacCapsuleAction(label = stringResource(R.string.spacepro_popout_window), onClick = onPopOutAgent)
         }
-        MacCapsuleAction(
-            label = strings.capsuleNative,
-            onClick = controller::switchToNativeSpatialUi,
-        )
+        MacCapsuleAction(label = strings.capsuleSetup, onClick = onSetup)
+        if (onExitDemo != null) {
+            MacCapsuleAction(label = strings.capsuleExit, onClick = onExitDemo)
+        }
     }
+}
+
+private fun popOutAgent(controller: SpatialAppController, context: Context, requested: SessionKey) {
+    val state = controller.state.value
+    val target = DemoWindowTargets.resolveAgentSession(
+        state = state,
+        requestedMachineId = requested.machineId,
+        requestedSessionId = requested.sessionId,
+    ) ?: return
+    controller.popOutAgentWindow(context, target, expectedHubGen = state.machineTelemetry.hubGeneration)
 }
 
 @Composable
@@ -268,14 +277,14 @@ private fun MacCapsuleAction(label: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         size = ButtonDefaults.Regular,
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Color.Transparent,
             contentColor = LocalSpatialPalette.current.primaryInk,
         ),
-        modifier = Modifier.height(36.dp),
+        modifier = Modifier.height(44.dp),
     ) {
-        Text(text = label, style = TextStyle(fontSize = 12.sp), maxLines = 1)
+        Text(text = label, style = TextStyle(fontSize = 13.sp), maxLines = 1)
     }
 }
 
@@ -284,6 +293,7 @@ private fun MacCapsuleAction(label: String, onClick: () -> Unit) {
 private fun DemoWebView(
     controller: SpatialAppController,
     state: SpatialUiState,
+    onAgentSession: (SessionKey?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -316,21 +326,8 @@ private fun DemoWebView(
                 override fun openVoiceOrb() = PicoOsHooks.openVoiceOrbWindow(context)
                 override fun openQrPairing() = QrPairingScanActivity.launch(context)
                 override fun openConnectionSetup() = currentController.openManualPairingSettings()
-                override fun openAgentWindow(machineId: String, sessionId: String) {
-                    val currentState = currentController.state.value
-                    val target = DemoWindowTargets.resolveAgentSession(
-                        state = currentState,
-                        requestedMachineId = machineId,
-                        requestedSessionId = sessionId,
-                    )
-                    if (target != null) {
-                        currentController.popOutAgentWindow(
-                            context,
-                            target,
-                            expectedHubGen = currentState.machineTelemetry.hubGeneration,
-                        )
-                    }
-                }
+                override fun openAgentWindow(machineId: String, sessionId: String) =
+                    popOutAgent(currentController, context, SessionKey(machineId, sessionId))
                 override fun openRemoteScreen(machineId: String) {
                     val currentState = currentController.state.value
                     val machine = DemoWindowTargets.resolveRemoteMachine(currentState, machineId)
@@ -380,6 +377,11 @@ private fun DemoWebView(
                         pageUrl.value = loadedUrl ?: url
                         injectNavigationShim(view)
                     }
+
+                    override fun doUpdateVisitedHistory(view: WebView, address: String?, isReload: Boolean) {
+                        super.doUpdateVisitedHistory(view, address, isReload)
+                        onAgentSession(DesktopWebRoute.agentSession(address, DemoWebAssetServer.DEMO_ORIGIN))
+                    }
                 }
                 loadUrl(url)
             }
@@ -409,6 +411,7 @@ private fun DemoWebView(
 private fun HubDesktopWebView(
     controller: SpatialAppController,
     state: SpatialUiState,
+    onAgentSession: (SessionKey?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -488,21 +491,8 @@ private fun HubDesktopWebView(
                     override fun openVoiceOrb() = PicoOsHooks.openVoiceOrbWindow(context)
                     override fun openQrPairing() = QrPairingScanActivity.launch(context)
                     override fun openConnectionSetup() = currentController.openManualPairingSettings()
-                    override fun openAgentWindow(machineId: String, sessionId: String) {
-                    val currentState = currentController.state.value
-                    val target = DemoWindowTargets.resolveAgentSession(
-                        state = currentState,
-                        requestedMachineId = machineId,
-                        requestedSessionId = sessionId,
-                    )
-                    if (target != null) {
-                        currentController.popOutAgentWindow(
-                            context,
-                            target,
-                            expectedHubGen = currentState.machineTelemetry.hubGeneration,
-                        )
-                    }
-                    }
+                    override fun openAgentWindow(machineId: String, sessionId: String) =
+                        popOutAgent(currentController, context, SessionKey(machineId, sessionId))
                     override fun openRemoteScreen(machineId: String) {
                     val currentState = currentController.state.value
                     val machine = DemoWindowTargets.resolveRemoteMachine(currentState, machineId)
@@ -573,6 +563,17 @@ private fun HubDesktopWebView(
                                 req.deny()
                             }
                         }
+
+                        override fun onShowFileChooser(
+                            webView: WebView,
+                            filePathCallback: ValueCallback<Array<Uri>>,
+                            fileChooserParams: FileChooserParams,
+                        ): Boolean = WebFilePickerActivity.launch(
+                            context = context,
+                            acceptTypes = fileChooserParams.acceptTypes,
+                            multiple = fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE,
+                            callback = filePathCallback,
+                        )
                     }
                     webViewClient = createPinnedHubWebViewClient(
                         allowedHubUrl = webViewHubUrl,
@@ -587,6 +588,7 @@ private fun HubDesktopWebView(
                             }
                             injectNavigationShim(view)
                         },
+                        onAddressChanged = { onAgentSession(DesktopWebRoute.agentSession(it, currentHubUrl)) },
                         localAssets = viewContext.assets,
                     )
                     tag = loadKey
@@ -609,6 +611,7 @@ private fun HubDesktopWebView(
                             }
                             injectNavigationShim(view)
                         },
+                        onAddressChanged = { onAgentSession(DesktopWebRoute.agentSession(it, currentHubUrl)) },
                         localAssets = context.assets,
                     )
                     webView.tag = loadKey
@@ -863,6 +866,15 @@ private fun injectNavigationShim(view: WebView) {
             } catch (e) {}
           }
           if (window.__personaSpaceProNavigate) return;
+          // Marks the page while a pointer that can hover is in use (hand ray, controller, trackpad), for
+          // spacepro-spatial.css. A touch ends it: the :hover it leaves behind is not something pointed at.
+          var hoverMark = function (event) {
+            var root = document.documentElement;
+            var hovers = event.pointerType !== 'touch';
+            if (root.hasAttribute('data-spacepro-hover') !== hovers) root.toggleAttribute('data-spacepro-hover', hovers);
+          };
+          window.addEventListener('pointermove', hoverMark, { capture: true, passive: true });
+          window.addEventListener('pointerdown', hoverMark, { capture: true, passive: true });
           window.__personaSpaceProNavigate = function (route) {
             var target = String(route || '/');
             if (!target.startsWith('/') || target.startsWith('//')) return;
@@ -937,7 +949,16 @@ private fun ConnectionSetupOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(strings.setupTitle, color = MacInk, style = TextStyle(fontSize = 18.sp))
-                    MacSecondaryButton(text = strings.close, onClick = onDismiss)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MacSecondaryButton(
+                            text = strings.capsuleNative,
+                            onClick = {
+                                onDismiss()
+                                controller.switchToNativeSpatialUi()
+                            },
+                        )
+                        MacSecondaryButton(text = strings.close, onClick = onDismiss)
+                    }
                 }
                 SettingsPane(
                     state = state,

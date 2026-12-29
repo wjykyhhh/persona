@@ -54,7 +54,8 @@ body {
   background-clip: content-box;
 }
 
-/* Ray/touch targeting: increase only compact icon controls slightly without changing desktop layout metrics. */
+/* Sizes stay the web app's own: on a touch pointer it already gives rows and buttons 44px targets, and a minimum set
+   here, outside its cascade layers, would shrink them. */
 button,
 a,
 [role="button"],
@@ -67,20 +68,38 @@ input[type="radio"] {
   touch-action: manipulation;
 }
 
-@media (pointer: coarse) {
-  button,
-  a[href],
-  [role="button"],
-  [role="menuitem"],
-  [role="tab"] {
-    min-height: 30px;
-  }
+/* What the hand ray, controller or trackpad points at. The web app's own hover styles are off on a touch screen, so the
+   headset draws one outline instead, which moves nothing in the layout. data-spacepro-hover is set only while a pointer
+   that can hover is in use (DesktopWebPane.kt): a pinch arrives as a touch, whose :hover would stay on the last control
+   pinched. */
+html[data-spacepro-webview="1"][data-spacepro-hover]
+  :is(button, a[href], summary, [role="button"], [role="menuitem"], [role="option"], [role="tab"]):not(:disabled, [aria-disabled="true"]):hover {
+  outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  outline-offset: 0;
+}
 
-  .group\/row,
-  [data-testid="todo-row"],
-  [data-item] {
-    min-height: 34px;
+/* The outline follows the control's corners. A link without any gets some; in the app's base layer, its own win. */
+@layer base {
+  html[data-spacepro-webview="1"] a[href]:is(:hover, :active) {
+    border-radius: 8px;
   }
+}
+
+/* An icon alone is the smallest target, so it also grows a little. `scale` leaves the app's own transforms alone. */
+html[data-spacepro-webview="1"][data-spacepro-hover] button:not(:disabled):has(> svg:only-child):hover {
+  scale: 1.1;
+}
+
+/* A pinch, a poke or a click shows on the control at once. */
+html[data-spacepro-webview="1"]
+  :is(button, a[href], summary, [role="button"], [role="menuitem"], [role="option"], [role="tab"]):not(:disabled, [aria-disabled="true"]):active {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+
+/* A headset window has no full screen to enter. */
+html[data-spacepro-webview="1"] [data-sidebar-fullscreen-btn] {
+  display: none;
 }
 
 /* Preserve focus visibility for spatial ray interaction without adding colored bubbles. */
@@ -130,9 +149,9 @@ nav[aria-label] {
 
 /* Keep the native floating spatial capsule in the lower-left safe area without covering sidebar history/settings. */
 html[data-spacepro-webview="1"] [data-sidebar-root] {
-  padding-bottom: 56px !important;
+  padding-bottom: 60px !important;
 }
 
 html[data-spacepro-webview="1"] [data-sidebar-scroller] {
-  padding-bottom: 56px !important;
+  padding-bottom: 60px !important;
 }

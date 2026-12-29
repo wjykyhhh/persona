@@ -140,6 +140,14 @@
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Picks files for a page's file input through the system document picker, then closes. -->
+        <activity
+            android:name=".remote.WebFilePickerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|density|uiMode|locale|layoutDirection"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!--
           Android App Functions (API 36+) for the entry functions in PicoOsHooks. The App Functions compiler (KSP)
           generates PersonaAppFunctionService and assets/persona_app_functions.xml from BasePersonaAppFunctionService.

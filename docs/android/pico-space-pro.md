@@ -71,6 +71,22 @@ Connect the headset to your computer with ADB, start the Persona hub and run
 runtimes available on that computer. To switch hubs or recover a connection, open **Settings → Connection**.
 For hands-free input, grant microphone access when you open voice input.
 
+## Desktop page in the headset
+
+For people who use Persona on a computer and want the same screens in the headset, the main window opens the hub's own
+web app (`DesktopWebPane.kt`). The page is never forked. The app adds only what a headset needs, so a hub update
+brings its new screens along:
+
+- **Pointing.** `spacepro-spatial.css` outlines the control a hand ray, controller or trackpad points at and enlarges
+  icon-only buttons a little. A pinch outlines the control it presses. Control sizes stay the web app's touch sizes.
+  Whether eye gaze reaches the page as hover is unverified on a headset.
+- **Toolbar.** Voice, connection setup and, while an Agent session is open, **Open in new window**. QR pairing and the
+  native view are in connection setup.
+- **Files.** A file input opens the system document picker (`WebFilePickerActivity.kt`). Whether PICO OS ships one is
+  unverified. Downloads are not handled yet.
+
+Keep changes here to styles and native controls around the page. A change to a screen itself belongs in `web/`.
+
 ## Connecting through an SSH tunnel
 
 A headset that cannot reach the hub's addresses (another network, no VPN) can go through an SSH server that can, the

@@ -353,6 +353,7 @@ internal fun createPinnedHubWebViewClient(
     hubFingerprint: String?,
     bootstrap: WebViewBootstrapHandoff? = null,
     onPageFinishedCallback: (WebView, String?) -> Unit = { _, _ -> },
+    onAddressChanged: (String?) -> Unit = {},
     onMainFrameError: () -> Unit = {},
     onSslPinOverride: () -> Unit = {},
     onSslErrorRejected: () -> Unit = {},
@@ -375,6 +376,12 @@ internal fun createPinnedHubWebViewClient(
     override fun onPageFinished(view: WebView, url: String?) {
         super.onPageFinished(view, url)
         onPageFinishedCallback(view, url)
+    }
+
+    // Also told of history.pushState, which finishes no page: the web app moves between its own pages with it.
+    override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+        super.doUpdateVisitedHistory(view, url, isReload)
+        onAddressChanged(url)
     }
 
     override fun onReceivedError(
